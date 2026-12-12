@@ -1,7 +1,10 @@
 import math
 import os
+import re
 import sys
 import threading
+import time
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import selftest as s
@@ -29,20 +32,57 @@ def mejorar_world4():
     return res
 
 
-def contar(ids):
-    r = {}
-    for i in ids:
-        r[i] = s.rc('clear ChemBot minecraft:disc_fragment_5[minecraft:custom_data~{chem:{id:"%s"}}] 0' % i)[:60]
-    return r
+def rcr(cmd):
+    last = None
+    for _ in range(8):
+        try:
+            return m.rcon([cmd])[0]["out"]
+        except Exception as e:
+            last = e
+            time.sleep(4)
+    raise last
 
 
-def reaccion(n, gives, ids):
-    s.rc("clear ChemBot")
-    for g in gives:
-        s.rc("execute as ChemBot run function chem:give/%s" % g)
-    s.bot("wait", ticks=100)
-    msgs = s.bot("chat", text="/trigger chem_react set %d" % n, wait=140)["mensajes_nuevos"]
-    return {"mensajes": [x["text"] for x in msgs][-3:], "conteos": contar(ids)}
+def contar_n(i):
+    t = rcr('clear ChemBot minecraft:disc_fragment_5[minecraft:custom_data~{chem:{id:"%s"}}] 0' % i)
+    mm = re.search(r"Found (\d+)", t)
+    return int(mm.group(1)) if mm else 0
+
+
+def seq_actual():
+    return s.bot("messages", since=0)["resultado"]["seq"]
+
+
+def mensajes(desde):
+    return [x["text"] for x in s.bot("messages", since=desde)["resultado"]["messages"]]
+
+
+def disparar(n):
+    try:
+        s.bot("chat", text="/trigger chem_react set %d" % n, wait=1)
+    except Exception:
+        pass
+
+
+def disparar_y_leer(n):
+    desde = seq_actual()
+    disparar(n)
+    time.sleep(12)
+    return mensajes(desde)[-6:]
+
+
+def reaccion_n(n, titulo, reac, prod, esp):
+    rcr("clear ChemBot")
+    for i, c in reac:
+        rcr("execute as ChemBot run function chem:give/%s/%s {n:%d}" % (esp[i]["tipo"], esp[i]["stem"], c))
+    time.sleep(5)
+    desde = seq_actual()
+    disparar(n)
+    time.sleep(12)
+    got = {i: contar_n(i) for i in sorted(set([a for a, _ in reac] + [a for a, _ in prod]))}
+    ok = all(got[i] == 0 for i, _ in reac) and all(got[i] == c for i, c in prod)
+    msg = [x for x in mensajes(desde) if "ΔH" in x or "Faltan" in x or "Peligro" in x]
+    return {"n": n, "titulo": titulo, "ok": ok, "conteos": got, "mensaje": msg[-1][:150] if msg else None}
 
 
 def run4():
@@ -62,31 +102,32 @@ def run4():
         s.out("servidor_muerto", {"stdout": s.tail(os.path.join(m.ROOT, "stdout.txt"))})
         return
     st("errores_de_carga", p2.errores)
-    st("datapacks", lambda: s.rc("datapack list"))
     st("bot_connect", lambda: m.t_bot_connect({}))
     if not m.bot_alive():
         s.out("bot_muerto", {"log": s.tail(os.path.join(m.ROOT, "bot.log"))})
         return
-    st("asentar", lambda: s.bot("wait", ticks=300))
-    st("survival", lambda: s.rc("gamemode survival ChemBot"))
-    st("entorno_seguro", lambda: [s.rc("difficulty peaceful"), s.rc("time set day"), s.rc("kill @e[type=zombie]")])
-    st("give_reactor", lambda: s.rc("execute as ChemBot run function chem:give_est/reactor"))
-    st("esperar_give", lambda: s.bot("wait", ticks=100))
+    time.sleep(15)
+    st("survival", lambda: rcr("gamemode survival ChemBot"))
+    st("entorno_seguro", lambda: [rcr("difficulty peaceful"), rcr("time set day"), rcr("kill @e[type=zombie]")])
+    st("give_reactor", lambda: rcr("execute as ChemBot run function chem:give_est/reactor"))
+    time.sleep(6)
     pos = st("estado", lambda: s.bot("state")["resultado"])
     st("mano_reactor", lambda: s.bot("hotbar", name="ochre_froglight")["resultado"]["name"])
     if pos:
         p = pos["position"]
         x, y, z = math.floor(p["x"]) + 1, math.floor(p["y"]) - 1, math.floor(p["z"])
         st("colocar", lambda: s.bot("place", x=x, y=y, z=z))
-    st("esperar_colocacion", lambda: s.bot("wait", ticks=300))
-    st("r104_caliza_hcl", lambda: reaccion(104, ["c/caco3 {n:1}", "c/hcl {n:2}"], ["CaCO3", "HCl", "CaCl2", "H2O", "CO2"]))
-    st("r112_mg_hcl", lambda: reaccion(112, ["e/mg {n:1}", "c/hcl {n:2}"], ["Mg", "HCl", "MgCl2", "H2"]))
-    st("r116_precipitacion", lambda: reaccion(116, ["c/cacl2 {n:1}", "c/na2co3 {n:1}"], ["CaCl2", "Na2CO3", "CaCO3", "NaCl"]))
-    st("r114_sodio_agua", lambda: reaccion(114, ["e/na {n:2}", "c/h2o {n:2}"], ["Na", "H2O", "NaOH", "H2"]))
-    st("faltan_reactivos", lambda: reaccion(104, ["c/caco3 {n:1}"], ["CaCO3", "CaCl2"]))
-    st("quepuedo_906", lambda: (s.rc("clear ChemBot"), s.rc("execute as ChemBot run function chem:give/c/caco3 {n:1}"), s.rc("execute as ChemBot run function chem:give/c/hcl {n:2}"), s.bot("wait", ticks=100), [x["text"] for x in s.bot("chat", text="/trigger chem_react set 906", wait=140)["mensajes_nuevos"]][-4:])[4])
-    st("analisis_910", lambda: (s.bot("hotbar", match='"CaCO3"'), [x["text"] for x in s.bot("chat", text="/trigger chem_react set 910", wait=140)["mensajes_nuevos"]][-4:])[1])
-    st("debug_999", lambda: [x["text"] for x in s.bot("chat", text="/trigger chem_react set 999", wait=140)["mensajes_nuevos"]][-8:])
+    time.sleep(15)
+    d = os.path.join(m.ROOT, "world", "datapacks")
+    zp = os.path.join(d, sorted(f for f in os.listdir(d) if f.startswith("chem") and f.endswith(".zip"))[0])
+    with zipfile.ZipFile(zp) as z:
+        esp = rx.leer_especies({n: z.read(n) for n in z.namelist() if n.startswith(rx.FN + "give/")})
+    resumen = []
+    for off, (titulo, reac, prod) in enumerate(rx.NUEVAS):
+        r = st("reaccion_%d" % (rx.PRIMERA + off), lambda off=off, titulo=titulo, reac=reac, prod=prod: reaccion_n(rx.PRIMERA + off, titulo, reac, prod, esp))
+        resumen.append([rx.PRIMERA + off, bool(r and r["ok"])])
+    s.out("RESUMEN", resumen)
+    st("quepuedo_906", lambda: (rcr("clear ChemBot"), rcr("execute as ChemBot run function chem:give/c/caco3 {n:1}"), rcr("execute as ChemBot run function chem:give/c/hcl {n:2}"), time.sleep(5), disparar_y_leer(906))[4])
     st("errores_finales", p2.errores)
     st("mem_final", s.mem)
     st("parar", lambda: m.t_stop({}))
