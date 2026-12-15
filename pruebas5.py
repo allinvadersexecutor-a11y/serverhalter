@@ -64,6 +64,11 @@ def probar(n, est, titulo, reac, prod, gas, dh, esp):
     return {"n": n, "est": est, "ok": ok, "conteos": got, "mensaje": [x[:130] for x in msg][-2:]}
 
 
+def diag():
+    j = m.proc
+    return {"vivo": m.running(), "retorno": (j.poll() if j else None), "mem": s.mem(), "stdout": s.tail(os.path.join(m.ROOT, "stdout.txt"), 600), "log": s.tail(os.path.join(m.ROOT, "logs", "latest.log"), 900)}
+
+
 def run5():
     st = s.step
     st("mem_inicio", s.mem)
@@ -96,6 +101,7 @@ def run5():
         for est, dx, dz in (("horno", 1, 0), ("electrolizador", -1, 0), ("celda", 0, 1)):
             st("colocar_" + est, lambda est=est, dx=dx, dz=dz: colocar(est, dx, dz, pos))
     st("entidades", p2.cerca)
+    st("diag_tras_estaciones", diag)
     d = os.path.join(m.ROOT, "world", "datapacks")
     zp = os.path.join(d, sorted(f for f in os.listdir(d) if f.startswith("chem") and f.endswith(".zip"))[0])
     with zipfile.ZipFile(zp) as z:
@@ -103,9 +109,14 @@ def run5():
     resumen = []
     for off, (est, titulo, reac, prod, cat, gas) in enumerate(es.NUEVAS2):
         n = es.PRIMERA2 + off
+        if not m.running():
+            s.out("servidor_muerto_en_reaccion", {"n": n})
+            break
         dh = rx.delta(esp, reac, prod)
         r = st("reaccion_%d" % n, lambda n=n, est=est, titulo=titulo, reac=reac, prod=prod, gas=gas, dh=dh: probar(n, est, titulo, reac, prod, gas, dh, esp))
         resumen.append([n, est, bool(r and r["ok"])])
+        if r is None:
+            st("diag_fallo_%d" % n, diag)
     s.out("RESUMEN", resumen)
     st("debug_999", lambda: p4.disparar_y_leer(999))
     st("errores_finales", p2.errores)
